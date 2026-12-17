@@ -1,0 +1,32 @@
+[package]
+name = "pcast"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Cast video, images and your screen to AirPlay projectors, with a web remote"
+license = "MIT"
+readme = "README.md"
+keywords = ["airplay", "projector", "screencast", "hls"]
+categories = ["command-line-utilities", "multimedia"]
+
+[dependencies]
+anyhow = "1.0.105"
+ashpd = { version = "0.14.3", features = ["screencast"] }
+axum = "0.8.9"
+clap = { version = "4.6.10", features = ["derive"] }
+dirs = "7.0.0"
+futures-util = "0.3.34"
+libc = "0.2.191"
+mdns-sd = "0.23.0"
+plist = "1.10.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["full"] }
+tower-http = { version = "0.7.1", features = ["fs"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
