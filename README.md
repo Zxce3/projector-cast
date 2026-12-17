@@ -33,7 +33,7 @@ On Debian/Ubuntu: `sudo apt install ffmpeg gstreamer1.0-tools gstreamer1.0-plugi
     pcast play movie.mkv --loop
     pcast image drawing.png --trace --grid 100    # outline + grid for tracing
     pcast image photo.jpg --flip-h --rotate 90 --zoom 1.5 --threshold 120 --white-bg
-    pcast screen --audio --size 1920x1080         # your desktop asks what to share
+    pcast screen --audio --size 1920x1080         # your desktop asks what to share (choose the whole screen)
     pcast pause | resume | seek 120 | stop | status
     pcast serve                                   # just the web remote
 
@@ -49,7 +49,8 @@ The laptop and the projector only need to reach each other, so wired laptop plus
 3. Media is served from `~/.cache/pcast/www` on port 8781 with HTTP Range support.
 4. Mirroring pipes the portal's PipeWire stream through GStreamer into HLS segments and plays the playlist.
 
-Mirroring is HLS, so expect a few seconds of delay. Images are rendered as a 20 minute looping video and restarted
+Mirroring is HLS with half second segments, so expect about 2 seconds of delay (2.5 with sound); see
+[docs/research/latency.md](docs/research/latency.md). `--segment 1` trades delay for stability. Images are rendered as a 20 minute looping video and restarted
 automatically.
 
 ## Development

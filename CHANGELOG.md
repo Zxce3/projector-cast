@@ -6,6 +6,14 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Screen mirroring delay drops from about 6 s to about 2 s (2.5 s with sound): half second HLS segments cut by
+  ffmpeg, output no longer synced to the pipeline clock. New `--segment` option and a Delay setting in the web remote.
+
+### Fixed
+- Mirroring with sound no longer fails to start while nothing is playing.
+- Mirroring no longer stalls or fails to start on an idle desktop.
+
 ## [0.1.0]
 
 ### Added

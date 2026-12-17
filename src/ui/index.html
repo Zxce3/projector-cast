@@ -128,13 +128,14 @@ kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;paddi
           <select id="ssize"><option>1280x720</option><option>1920x1080</option><option>1024x576</option><option>854x480</option></select></label>
         <label class="f">Frame rate <input type="number" id="sfps" value="30" min="5" max="60"></label>
         <label class="f">Quality (kbit/s) <input type="number" id="sbr" value="3500" min="500" step="500"></label>
+        <label class="f">Delay <select id="sseg"><option value="0.5">Low (about 2 s)</option><option value="1">Stable (about 3 s)</option><option value="2">Smooth (about 6 s)</option></select></label>
       </div>
       <div class="sw" style="margin-top:14px">
         <label><input type="checkbox" id="saudio"> Send sound</label>
         <label><input type="checkbox" id="svaapi"> Hardware encoding</label>
       </div>
       <div class="row" style="margin-top:16px"><button class="ib pbtn" id="bscreen">Start mirroring</button></div>
-      <p class="hint">Your desktop asks what to share the first time. Expect a few seconds of delay; the projector plays your screen as a live stream.</p>
+      <p class="hint">Your desktop asks what to share the first time. Expect about two seconds of delay; the projector plays your screen as a live stream.</p>
     </div>
 
     <div class="panel" id="p-video">
@@ -273,7 +274,7 @@ $('duse').onclick=async()=>{const h=$('manual').value.trim();if(!h)return;await 
 
 /* screen + video */
 $('bscreen').onclick=()=>{toast('Choose what to share in the dialog on your laptop');
-  act('screen',{size:$('ssize').value,fps:+$('sfps').value,bitrate:+$('sbr').value,audio:$('saudio').checked,vaapi:$('svaapi').checked})};
+  act('screen',{size:$('ssize').value,fps:+$('sfps').value,bitrate:+$('sbr').value,audio:$('saudio').checked,vaapi:$('svaapi').checked,segment:+$('sseg').value})};
 $('bplay').onclick=()=>{if(!$('vsrc').value.trim())return toast('Enter a file path or web address',true);act('play',{src:$('vsrc').value.trim(),loop:$('vloop').checked},'Starting…')};
 
 /* image */
