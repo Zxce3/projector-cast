@@ -42,8 +42,45 @@ async fn fix_headers(req: Request, next: Next) -> Response {
     res
 }
 
+/// Live playlist with a valid target duration.
+async fn live_playlist(State(app): State<Arc<App>>) -> Response {
+    let path = app.www().join("live/live.m3u8");
+    let Ok(mut text) = std::fs::read_to_string(path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // ffmpeg rounds a 0.5 s target duration down to 0, which players reject: HLS wants a whole number >= 1
+    let longest = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("#EXTINF:"))
+        .filter_map(|l| l.split(',').next()?.parse::<f64>().ok())
+        .fold(0.0, f64::max);
+    let target = (longest.ceil() as u32).max(1);
+    text = text
+        .lines()
+        .map(|l| {
+            if l.starts_with("#EXT-X-TARGETDURATION:") {
+                format!("#EXT-X-TARGETDURATION:{target}")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    (
+        [
+            (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
+            (header::CACHE_CONTROL, "no-cache, no-store"),
+        ],
+        text,
+    )
+        .into_response()
+}
+
 pub async fn serve_media(app: Arc<App>) -> Result<()> {
     let router = Router::new()
+        .route("/media/live/live.m3u8", get(live_playlist))
+        .with_state(app.clone())
         .nest_service("/media", ServeDir::new(app.www()))
         .layer(middleware::from_fn(fix_headers));
     let l = tokio::net::TcpListener::bind(("0.0.0.0", app.media_port)).await?;

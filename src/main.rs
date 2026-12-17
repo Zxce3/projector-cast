@@ -99,6 +99,9 @@ enum Cmd {
         /// hardware (VA-API) H.264 encoding
         #[arg(long)]
         vaapi: bool,
+        /// HLS segment length in seconds; shorter means less delay
+        #[arg(long, default_value_t = 0.5)]
+        segment: f32,
     },
     Pause,
     Resume,
@@ -198,6 +201,7 @@ async fn main() -> Result<()> {
             bitrate,
             audio,
             vaapi,
+            segment,
         } => {
             run(
                 port,
@@ -208,6 +212,7 @@ async fn main() -> Result<()> {
                     bitrate,
                     audio,
                     vaapi,
+                    segment,
                 }),
             )
             .await
