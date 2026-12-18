@@ -78,7 +78,11 @@ impl Default for ImageSettings {
 
 pub fn filter_chain(s: &ImageSettings) -> String {
     let (w, h) = (s.width, s.height);
-    let mut f: Vec<String> = vec!["format=rgb24".into()];
+    // flatten transparency onto the background colour first: video has no alpha channel
+    let bg = if s.white_bg { "white" } else { "black" };
+    let mut f: Vec<String> = vec![format!(
+        "format=rgba,split[fg][bg];[bg]drawbox=x=0:y=0:w=iw:h=ih:c={bg}:t=fill[bgc];[bgc][fg]overlay=format=auto,format=rgb24"
+    )];
     match s.rotate % 360 {
         90 => f.push("transpose=1".into()),
         180 => {
@@ -137,39 +141,65 @@ pub fn filter_chain(s: &ImageSettings) -> String {
     f.join(",")
 }
 
+/// Animated formats are played as video (once through, then looped); everything else is a still.
+pub fn is_animated(src: &str) -> bool {
+    matches!(
+        Path::new(src)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("gif" | "apng" | "webp")
+    )
+}
+
+async fn clip_seconds(path: &Path) -> Result<f64> {
+    let o = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .await
+        .context("could not run ffprobe")?;
+    String::from_utf8_lossy(&o.stdout)
+        .trim()
+        .parse::<f64>()
+        .context("could not read the clip length")
+}
+
 /// Render the image to `out` (an .mp4). Returns when ffmpeg finished.
 pub async fn render(s: &ImageSettings, out: &Path) -> Result<()> {
     if !Path::new(&s.src).is_file() {
         bail!("image not found: {}", s.src);
     }
-    let vf = filter_chain(s);
-    // 1. encode a short clip (10 one-second frames)...
+    let animated = is_animated(&s.src);
+    let vf = if animated {
+        format!("fps=25,{}", filter_chain(s))
+    } else {
+        filter_chain(s)
+    };
+    // 1. encode a short clip (10 one-second frames, or one pass of an animation)...
     let short = out.with_extension("short.mp4");
-    let st = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-loop",
-            "1",
-            "-framerate",
-            "1",
-            "-i",
-        ])
-        .arg(&s.src)
-        .args(["-vf", &vf, "-frames:v", "10", "-r", "1"])
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    if !animated {
+        cmd.args(["-loop", "1", "-framerate", "1"]);
+    }
+    cmd.arg("-i").arg(&s.src).args(["-vf", &vf]);
+    if animated {
+        cmd.args(["-r", "25", "-t", "300"]);
+    } else {
+        cmd.args(["-frames:v", "10", "-r", "1"]);
+    }
+    let st = cmd
         .args([
             "-c:v",
             "libx264",
             "-preset",
             "veryfast",
-            "-tune",
-            "stillimage",
             "-crf",
             "20",
             "-g",
-            "10",
+            "25",
             "-pix_fmt",
             "yuv420p",
             "-profile:v",
@@ -186,7 +216,12 @@ pub async fn render(s: &ImageSettings, out: &Path) -> Result<()> {
         bail!("ffmpeg failed: {}", String::from_utf8_lossy(&st.stderr).trim());
     }
     // 2. ...then repeat it without re-encoding up to the requested length
-    let loops = (s.duration / 10).max(1) - 1;
+    let clip = if animated {
+        clip_seconds(&short).await?.max(0.1)
+    } else {
+        10.0
+    };
+    let loops = ((f64::from(s.duration) / clip).ceil() as u64).max(1) - 1;
     let st = Command::new("ffmpeg")
         .args([
             "-hide_banner",
@@ -297,9 +332,62 @@ mod tests {
     }
 
     #[test]
+    fn transparency_is_flattened_first() {
+        let mut s = base();
+        assert!(filter_chain(&s).starts_with("format=rgba,split"));
+        assert!(filter_chain(&s).contains("drawbox=x=0:y=0:w=iw:h=ih:c=black"));
+        s.white_bg = true;
+        assert!(filter_chain(&s).contains("drawbox=x=0:y=0:w=iw:h=ih:c=white"));
+    }
+
+    #[test]
+    fn animated_formats_are_detected() {
+        assert!(is_animated("/a/b.GIF"));
+        assert!(is_animated("x.webp"));
+        assert!(!is_animated("x.png"));
+        assert!(!is_animated("noext"));
+    }
+
+    #[test]
     fn grid_below_minimum_is_ignored() {
         let mut s = base();
         s.grid = Some(3);
         assert!(!filter_chain(&s).contains("drawgrid"));
+    }
+
+    fn have_ffmpeg() -> bool {
+        std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    #[tokio::test]
+    async fn renders_an_animated_gif_with_transparency() {
+        if !have_ffmpeg() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pcast-gif-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gif = dir.join("t.gif");
+        let mk = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=64x48:r=10:d=2", "-vf"])
+            .arg("format=rgba,colorchannelmixer=aa=0.5,split[a][b];[a]palettegen=reserve_transparent=1[p];[b][p]paletteuse")
+            .arg(&gif)
+            .status()
+            .unwrap();
+        assert!(mk.success());
+        let s = ImageSettings {
+            src: gif.to_string_lossy().into(),
+            duration: 20,
+            width: 320,
+            height: 180,
+            ..Default::default()
+        };
+        let out = dir.join("o.mp4");
+        render(&s, &out).await.unwrap();
+        let len = clip_seconds(&out).await.unwrap();
+        assert!((19.0..=22.0).contains(&len), "length {len}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
