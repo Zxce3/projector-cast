@@ -366,7 +366,11 @@ impl App {
             s.message = "choose what to share in the dialog on your laptop".into();
         });
         let dir = self.www().join("live");
-        let token = self.cfg.lock().unwrap().restore_token.clone();
+        let token = if st.pick {
+            None
+        } else {
+            self.cfg.lock().unwrap().restore_token.clone()
+        };
         let (handle, new_token) = match screen::start(&st, &dir, token).await {
             Ok(r) => r,
             Err(e) => {
@@ -385,7 +389,8 @@ impl App {
         {
             let mut i = self.inner.lock().await;
             i.screen = Some(handle);
-            i.last_screen = Some(st);
+            // a restart by the watchdog must reuse the new share, not ask again
+            i.last_screen = Some(ScreenSettings { pick: false, ..st });
         }
         self.begin("live/live.m3u8", "screen", false, true).await
     }

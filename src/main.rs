@@ -102,6 +102,9 @@ enum Cmd {
         /// HLS segment length in seconds; shorter means less delay
         #[arg(long, default_value_t = 0.5)]
         segment: f32,
+        /// ignore the saved share and choose what to share again
+        #[arg(long)]
+        pick: bool,
     },
     Pause,
     Resume,
@@ -202,6 +205,7 @@ async fn main() -> Result<()> {
             audio,
             vaapi,
             segment,
+            pick,
         } => {
             run(
                 port,
@@ -213,6 +217,7 @@ async fn main() -> Result<()> {
                     audio,
                     vaapi,
                     segment,
+                    pick,
                 }),
             )
             .await

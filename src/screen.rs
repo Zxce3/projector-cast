@@ -45,6 +45,9 @@ pub struct ScreenSettings {
     /// HLS segment length in seconds; shorter means less delay (0.5 is a good value)
     #[serde(default = "d_seg")]
     pub segment: f32,
+    /// ignore the saved share and ask what to share again
+    #[serde(default)]
+    pub pick: bool,
 }
 
 impl Default for ScreenSettings {
@@ -56,6 +59,7 @@ impl Default for ScreenSettings {
             audio: false,
             vaapi: false,
             segment: d_seg(),
+            pick: false,
         }
     }
 }
