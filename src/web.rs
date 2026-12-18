@@ -7,7 +7,7 @@ use crate::screen::ScreenSettings;
 use anyhow::Result;
 use axum::{
     Json, Router,
-    body::Bytes,
+    body::Body,
     extract::{Query, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
@@ -201,7 +201,11 @@ async fn seek(State(app): State<Arc<App>>, Json(r): Json<SeekReq>) -> Res {
     app.seek(r.seconds).await?;
     ok()
 }
-async fn upload(State(app): State<Arc<App>>, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Res {
+/// Save an uploaded file (image or video) into the work folder. The body is streamed to disk, so
+/// large videos do not have to fit in memory.
+async fn upload(State(app): State<Arc<App>>, Query(q): Query<HashMap<String, String>>, body: Body) -> Res {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
     let name: String = q
         .get("name")
         .map(|n| {
@@ -209,12 +213,28 @@ async fn upload(State(app): State<Arc<App>>, Query(q): Query<HashMap<String, Str
                 .filter(|c| c.is_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
                 .collect()
         })
+        .map(|n: String| n.trim_start_matches('.').to_string())
         .filter(|n: &String| !n.is_empty())
         .unwrap_or_else(|| "upload.png".into());
     let dir = app.workdir.join("uploads");
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join(name);
-    std::fs::write(&path, &body)?;
+    let path = dir.join(&name);
+    let part = dir.join(format!("{name}.part"));
+    let mut f = tokio::fs::File::create(&part).await?;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(anyhow::anyhow!("upload interrupted: {e}").into());
+            }
+        };
+        f.write_all(&chunk).await?;
+    }
+    f.flush().await?;
+    drop(f);
+    std::fs::rename(&part, &path)?;
     Ok(Json(json!({ "path": path })))
 }
 
@@ -237,7 +257,7 @@ pub fn control_router(app: Arc<App>) -> Router {
         .route("/api/seek", post(seek))
         .route(
             "/api/upload",
-            post(upload).layer(axum::extract::DefaultBodyLimit::max(64 << 20)),
+            post(upload).layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .with_state(app)
 }
