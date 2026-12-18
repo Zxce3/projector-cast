@@ -31,6 +31,7 @@ On Debian/Ubuntu: `sudo apt install ffmpeg gstreamer1.0-tools gstreamer1.0-plugi
 
     pcast discover                                # list receivers
     pcast play movie.mkv --loop
+    pcast play "https://www.youtube.com/watch?v=jNQXAC9IVRw"    # needs yt-dlp
     pcast image drawing.png --trace --grid 100    # outline + grid for tracing
     pcast image photo.jpg --flip-h --rotate 90 --zoom 1.5 --threshold 120 --white-bg
     pcast screen --audio --size 1920x1080         # your desktop asks what to share (choose the whole screen)

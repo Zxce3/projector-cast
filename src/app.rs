@@ -5,7 +5,7 @@ use crate::airplay::{self, Session};
 use crate::discover::{self, Device};
 use crate::imagefx::{self, ImageSettings};
 use crate::screen::{self, ScreenHandle, ScreenSettings};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -77,6 +77,8 @@ impl Default for Status {
 struct Inner {
     session: Option<Arc<Session>>,
     screen: Option<ScreenHandle>,
+    /// ffmpeg that is cutting a YouTube stream into HLS, and the folder it writes to
+    yt_stream: Option<(tokio::process::Child, PathBuf)>,
     expect_playing: bool,
     paused: bool,
     looping: bool,
@@ -211,19 +213,50 @@ impl App {
     }
 
     async fn halt_sources(&self) {
-        let screen = {
+        let (screen, yt) = {
             let mut i = self.inner.lock().await;
             i.expect_playing = false;
-            i.screen.take()
+            (i.screen.take(), i.yt_stream.take())
         };
         if let Some(s) = screen {
             s.stop().await;
+        }
+        if let Some((mut child, dir)) = yt {
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
     // ---------------------------------------------------------------- video files / URLs
 
     pub async fn play(&self, src: &str, looping: bool, transcode: bool) -> Result<()> {
+        if is_youtube(src) {
+            self.halt_sources().await;
+            self.set_status(|s| {
+                s.mode = "video".into();
+                s.state = "starting".into();
+                s.message = "downloading from YouTube".into();
+            });
+            match self.stream_youtube(src).await {
+                Ok(rel) => return self.begin(&rel, "video", looping, false).await,
+                Err(e) => tracing::warn!("YouTube streaming failed ({e:#}), downloading instead"),
+            }
+            self.halt_sources().await;
+            self.set_status(|s| s.message = "downloading from YouTube".into());
+            let file = match self.fetch_youtube(src).await {
+                Ok(f) => f,
+                Err(e) => {
+                    self.set_status(|s| {
+                        s.state = "error".into();
+                        s.message = e.to_string();
+                    });
+                    return Err(e);
+                }
+            };
+            let rel = self.prepare_video(&file, transcode).await?;
+            return self.begin(&rel, "video", looping, false).await;
+        }
         if src.starts_with("http://") || src.starts_with("https://") {
             self.halt_sources().await;
             let sess = self.session().await?;
@@ -251,6 +284,167 @@ impl App {
         });
         let rel = self.prepare_video(&path, transcode).await?;
         self.begin(&rel, "video", looping, false).await
+    }
+
+    /// Stream a YouTube video: yt-dlp finds the stream addresses, ffmpeg copies them into HLS segments
+    /// (no re-encoding, much faster than playing time), and playback starts after a few seconds.
+    async fn stream_youtube(&self, url: &str) -> Result<String> {
+        self.set_status(|s| s.message = "opening YouTube stream".into());
+        let mut cmd = Command::new("yt-dlp");
+        cmd.args([
+            "--no-playlist",
+            "--no-warnings",
+            "-f",
+            "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4][vcodec^=avc1]",
+            "--print",
+            "id",
+            "--print",
+            "urls",
+        ]);
+        if Command::new("node")
+            .arg("--version")
+            .output()
+            .await
+            .is_ok_and(|o| o.status.success())
+        {
+            cmd.args(["--js-runtimes", "node"]);
+        }
+        let o = cmd.arg(url).output().await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                anyhow!("yt-dlp is not installed: YouTube links need it (https://github.com/yt-dlp/yt-dlp)")
+            } else {
+                anyhow!("could not run yt-dlp: {e}")
+            }
+        })?;
+        if !o.status.success() {
+            let err = String::from_utf8_lossy(&o.stderr);
+            bail!(
+                "yt-dlp failed: {}",
+                err.lines().last().unwrap_or("unknown error").trim()
+            );
+        }
+        let out = String::from_utf8_lossy(&o.stdout);
+        let mut lines = out.lines().map(str::trim).filter(|l| !l.is_empty());
+        let id = lines.next().context("yt-dlp printed no video id")?;
+        if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            bail!("unexpected video id from yt-dlp");
+        }
+        let urls: Vec<&str> = lines.collect();
+        if urls.is_empty() || urls.len() > 2 {
+            bail!("yt-dlp gave {} stream addresses", urls.len());
+        }
+
+        let rel = format!("yt/{id}");
+        let dir = self.www().join(&rel);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let mut ff = Command::new("ffmpeg");
+        ff.args(["-hide_banner", "-loglevel", "error", "-y"]);
+        for u in &urls {
+            ff.args(["-i", u]);
+        }
+        if urls.len() == 2 {
+            ff.args(["-map", "0:v:0", "-map", "1:a:0"]);
+        }
+        ff.args([
+            "-c",
+            "copy",
+            "-f",
+            "hls",
+            "-hls_time",
+            "4",
+            "-hls_list_size",
+            "0",
+            "-hls_playlist_type",
+            "event",
+            "-hls_flags",
+            "independent_segments",
+            "-hls_segment_filename",
+        ])
+        .arg(dir.join("seg%05d.ts"))
+        .arg(dir.join("index.m3u8"))
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+        let mut child = ff.spawn().context("could not run ffmpeg")?;
+
+        // wait for the first few segments before telling the projector to start
+        let playlist = dir.join("index.m3u8");
+        let started = Instant::now();
+        loop {
+            let ready = std::fs::read_to_string(&playlist)
+                .map(|t| t.matches("#EXTINF").count() >= 2)
+                .unwrap_or(false);
+            if ready {
+                break;
+            }
+            if let Ok(Some(st)) = child.try_wait() {
+                // a very short video can finish before two segments exist
+                if st.success() && playlist.exists() {
+                    break;
+                }
+                bail!("ffmpeg could not read the YouTube stream");
+            }
+            if started.elapsed() > Duration::from_secs(40) {
+                let _ = child.start_kill();
+                bail!("the YouTube stream did not start within 40 s");
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        {
+            let mut i = self.inner.lock().await;
+            i.yt_stream = Some((child, dir));
+        }
+        Ok(format!("{rel}/index.m3u8"))
+    }
+
+    /// Download a YouTube video with yt-dlp (H.264 + AAC up to 1080p) and return the cached file.
+    async fn fetch_youtube(&self, url: &str) -> Result<PathBuf> {
+        let dir = self.www().join("yt");
+        std::fs::create_dir_all(&dir)?;
+        let mut cmd = Command::new("yt-dlp");
+        cmd.args([
+            "--no-playlist",
+            "--no-warnings",
+            "-f",
+            "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4]/bv*[height<=1080]+ba/b",
+            "--merge-output-format",
+            "mp4",
+            "-o",
+            "%(id)s.%(ext)s",
+            "--print",
+            "after_move:filepath",
+            "--no-simulate",
+        ]);
+        // YouTube needs a JavaScript runtime to list every format; use node when there is one
+        if Command::new("node")
+            .arg("--version")
+            .output()
+            .await
+            .is_ok_and(|o| o.status.success())
+        {
+            cmd.args(["--js-runtimes", "node"]);
+        }
+        let o = cmd.arg(url).current_dir(&dir).output().await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                anyhow!("yt-dlp is not installed: YouTube links need it (https://github.com/yt-dlp/yt-dlp)")
+            } else {
+                anyhow!("could not run yt-dlp: {e}")
+            }
+        })?;
+        if !o.status.success() {
+            let err = String::from_utf8_lossy(&o.stderr);
+            bail!(
+                "yt-dlp failed: {}",
+                err.lines().last().unwrap_or("unknown error").trim()
+            );
+        }
+        let out = String::from_utf8_lossy(&o.stdout);
+        let path = out
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .context("yt-dlp printed no file name")?;
+        Ok(PathBuf::from(path.trim()))
     }
 
     /// Link (or transcode) a local file into the served directory. Returns the path under /media.
@@ -545,5 +739,42 @@ impl App {
 
     pub async fn shutdown(&self) {
         let _ = self.stop().await;
+    }
+}
+
+/// True for youtube.com, youtu.be and their subdomains (watch, shorts, music, live links).
+fn is_youtube(src: &str) -> bool {
+    let Some(rest) = src.strip_prefix("https://").or_else(|| src.strip_prefix("http://")) else {
+        return false;
+    };
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    host == "youtu.be" || host == "youtube.com" || host.ends_with(".youtube.com")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_youtube;
+
+    #[test]
+    fn recognises_youtube_links() {
+        assert!(is_youtube("https://www.youtube.com/watch?v=jNQXAC9IVRw"));
+        assert!(is_youtube("https://youtu.be/jNQXAC9IVRw"));
+        assert!(is_youtube("https://music.youtube.com/watch?v=x"));
+        assert!(is_youtube("http://youtube.com/shorts/abc"));
+    }
+
+    #[test]
+    fn ignores_other_links() {
+        assert!(!is_youtube("https://example.com/video.mp4"));
+        assert!(!is_youtube("https://notyoutube.com/watch"));
+        assert!(!is_youtube("https://example.com/?u=youtube.com"));
+        assert!(!is_youtube("/home/me/youtube.com.mp4"));
     }
 }
