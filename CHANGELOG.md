@@ -6,6 +6,20 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0]
+
+### Changed
+- Transparent pixels in images are now flattened onto the background (black, or white with `--white-bg`) instead of
+  coming out as whatever colour was hidden behind them.
+
+### Added
+- Video upload in the web remote: drop or choose a file, it is streamed to disk (no size limit) and starts playing.
+- YouTube links in `pcast play` and the web remote. `yt-dlp` finds the stream, ffmpeg copies it into HLS without
+  re-encoding and playback starts after a few seconds; if that fails the video is downloaded (H.264/AAC, up to 1080p)
+  and played from the cache. Needs `yt-dlp` on the PATH; `node` is used when present so every format is listed.
+- Animated GIF, APNG and WebP in `pcast image` and the web remote: played once through and looped as video.
+- `pcast screen --pick` ignores the saved share and asks again what to share.
+
 ## [0.1.1]
 
 ### Changed
