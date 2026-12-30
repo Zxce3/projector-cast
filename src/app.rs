@@ -177,9 +177,47 @@ impl App {
         let host = self
             .device_host()
             .context("no receiver selected: run `pcast discover` and pass --device <ip>")?;
-        let s = Session::connect(&host).await?;
+        let s = match Session::connect(&host).await {
+            Ok(s) => s,
+            Err(e) => match self.find_moved(&host).await {
+                Some(d) => {
+                    tracing::info!("{} moved from {host} to {}", d.name, d.host);
+                    let s = Session::connect(&d.host).await?;
+                    self.save_moved(&host, &d.host);
+                    s
+                }
+                None => return Err(e),
+            },
+        };
         inner.session = Some(s.clone());
         Ok(s)
+    }
+
+    /// Look the saved receiver up by name; DHCP may have given it a new address.
+    async fn find_moved(&self, old_host: &str) -> Option<Device> {
+        let name = self.cfg.lock().unwrap().device_name.clone()?;
+        // picked by address only: there is no name to look for
+        if name == old_host {
+            return None;
+        }
+        tracing::info!("{name} does not answer at {old_host}, looking for it on the network");
+        match discover::discover(Duration::from_secs(4)).await {
+            Ok(devs) => discover::moved(devs, &name, old_host),
+            Err(e) => {
+                tracing::warn!("discovery failed: {e:#}");
+                None
+            }
+        }
+    }
+
+    /// Remember the new address, unless another receiver was picked in the meantime.
+    /// Unlike `set_device` this is safe to call while `inner` is locked.
+    fn save_moved(&self, old_host: &str, new_host: &str) {
+        let mut c = self.cfg.lock().unwrap();
+        if c.device_host.as_deref() == Some(old_host) {
+            c.device_host = Some(new_host.to_string());
+            c.save();
+        }
     }
 
     fn media_url(&self, rel: &str) -> Result<String> {
@@ -189,8 +227,9 @@ impl App {
     }
 
     async fn begin(&self, rel: &str, mode: &str, looping: bool, live: bool) -> Result<()> {
-        let url = self.media_url(rel)?;
+        // connect first: it may correct the receiver address that media_url depends on
         let sess = self.session().await?;
+        let url = self.media_url(rel)?;
         sess.play(&url, 0.0).await?;
         {
             let mut i = self.inner.lock().await;

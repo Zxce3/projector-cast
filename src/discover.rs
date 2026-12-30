@@ -41,6 +41,14 @@ fn discover_blocking(wait: Duration) -> Result<Vec<Device>> {
     Ok(found.into_values().collect())
 }
 
+/// Find the receiver called `name` when it no longer answers at `old_host`. The name must match
+/// exactly and be unique, so playback never jumps to somebody else's receiver.
+pub fn moved(devs: Vec<Device>, name: &str, old_host: &str) -> Option<Device> {
+    let mut same = devs.into_iter().filter(|d| d.name == name);
+    let d = same.next()?;
+    (same.next().is_none() && d.host != old_host).then_some(d)
+}
+
 /// Resolve a user-supplied device spec (IP address or part of a name).
 pub async fn resolve(spec: Option<&str>) -> Result<Device> {
     if let Some(s) = spec
@@ -71,5 +79,41 @@ pub async fn resolve(spec: Option<&str>) -> Result<Device> {
                     .join(", ")
             ),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dev(name: &str, host: &str) -> Device {
+        Device {
+            name: name.into(),
+            host: host.into(),
+            model: String::new(),
+        }
+    }
+
+    #[test]
+    fn finds_a_receiver_that_changed_address() {
+        let devs = vec![dev("TV", "192.168.0.7"), dev("Gimbal 5-3432", "192.168.0.104")];
+        let d = moved(devs, "Gimbal 5-3432", "192.168.0.102").unwrap();
+        assert_eq!(d.host, "192.168.0.104");
+    }
+
+    #[test]
+    fn never_switches_to_a_different_receiver() {
+        let devs = vec![dev("Gimbal 5-34321", "192.168.0.7"), dev("TV", "192.168.0.8")];
+        assert!(moved(devs, "Gimbal 5-3432", "192.168.0.102").is_none());
+    }
+
+    #[test]
+    fn unchanged_or_ambiguous_receivers_have_not_moved() {
+        let same = vec![dev("TV", "192.168.0.7")];
+        assert!(moved(same, "TV", "192.168.0.7").is_none());
+        let two = vec![dev("TV", "192.168.0.8"), dev("TV", "192.168.0.9")];
+        assert!(moved(two, "TV", "192.168.0.7").is_none());
+        let old_still_there = vec![dev("TV", "192.168.0.7"), dev("TV", "192.168.0.9")];
+        assert!(moved(old_still_there, "TV", "192.168.0.7").is_none());
     }
 }
