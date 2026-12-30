@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1]
+
 ### Fixed
 - When the projector no longer answers at its saved address (for example after DHCP gave it a new one), `pcast` now
   looks it up by name, connects to the new address and remembers it.
